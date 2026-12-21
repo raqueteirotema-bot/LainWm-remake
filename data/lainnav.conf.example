@@ -1,0 +1,16 @@
+# Copie para ~/.config/lainnav/config  (como root: /root/.config/lainnav/config)
+# Variaveis de ambiente ja definidas vencem este arquivo.
+
+# F1 > WIRED (NAVEGADOR). Exemplos:
+#wired = brave-browser
+#wired = flatpak run com.brave.Browser
+#wired = firefox
+wired = flatpak run com.brave.Browser
+
+#term = xterm -fn fixed -fg '#d7d8e6' -bg '#05050c'
+#open = xdg-open
+#reboot = loginctl reboot        # Void: reboot / poweroff
+#poweroff = poweroff
+#quit = pkill -x lainwm
+#root = /home/usuario            # onde ficam Lda, Dia, Ere...
+#scale = 3

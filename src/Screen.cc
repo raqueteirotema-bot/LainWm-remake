@@ -1,0 +1,2319 @@
+// i18n.hh for LainWM - an X11 Window manager
+// Copyright (c) 2001 - 2003 Chris Gilbert (neovanglistaa@hotmail.com)
+// Original Blackbox Code - Copyright (c) 1997 - 2000 Brad Hughes (bhughes@tcac.net)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+// THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+#ifndef   _GNU_SOURCE
+#define   _GNU_SOURCE
+#endif
+
+#ifdef    HAVE_CONFIG_H
+#  include "../config.h"
+#endif
+
+#include <X11/Xatom.h>
+#include <X11/keysym.h>
+
+#include "i18n.hh"
+#include "lainwm.hh"
+#include "Clientmenu.hh"
+#include "Icon.hh"
+#include "Image.hh"
+#include "Screen.hh"
+#include "Paths.hh"
+
+#ifdef    SLIT
+#include "Slit.hh"
+#endif
+
+#include "Rootmenu.hh"
+#include "Toolbar.hh"
+#include "Split.hh"
+#include "Window.hh"
+#include "Workspace.hh"
+#include "Workspacemenu.hh"
+
+#include <X11/Xlib.h>
+#include <X11/extensions/shape.h>
+
+#ifdef    STDC_HEADERS
+#  include <stdlib.h>
+#  include <string.h>
+#  include <sys/types.h>
+#endif
+
+#ifdef    HAVE_CTYPE_H
+#  include <ctype.h>
+#endif
+
+#ifdef    HAVE_DIRENT_H
+#  include <dirent.h>
+#endif
+
+#ifdef    HAVE_LOCALE_H
+#  include <locale.h>
+#endif
+
+#ifdef    HAVE_UNISTD_H
+#  include <sys/types.h>
+#  include <unistd.h>
+#endif
+
+#ifdef    HAVE_SYS_STAT_H
+#  include <sys/stat.h>
+#endif
+
+#ifdef    HAVE_STDARG_H
+#  include <stdarg.h>
+#endif
+
+#ifndef    HAVE_SNPRINTF
+#  include "bsd-snprintf.h"
+#endif
+
+#ifndef   MAXPATHLEN
+#define   MAXPATHLEN 255
+#endif
+
+#ifndef   FONT_ELEMENT_SIZE
+#define   FONT_ELEMENT_SIZE 50
+#endif
+
+static Bool running = True;
+
+static int anotherWMRunning(Display *display, XErrorEvent *) {
+  fprintf(stderr,
+	  i18n->
+	  getMessage(
+#ifdef    NLS
+		     ScreenSet, ScreenAnotherWMRunning,
+#else
+		     0, 0,
+#endif
+		     "BScreen::BScreen: an error occured while querying the X server.\n"
+		     "  another window manager already running on display %s.\n"),
+          DisplayString(display));
+
+  running = False;
+
+  return(-1);
+}
+
+static int dcmp(const void *one, const void *two) {
+  return (strcmp((*(char **) one), (*(char **) two)));
+}
+
+#ifndef    HAVE_STRCASESTR
+static const char * lainwm_strcasestr(const char *str, const char *ptn) {
+  const char *s2, *p2;
+  for( ; *str; str++) {
+    for(s2=str,p2=ptn; ; s2++,p2++) {
+      if (!*p2) return str;
+      if (toupper(*s2) != toupper(*p2)) break;
+    }
+  }
+  return NULL;
+}
+#endif
+
+static const char *getFontElement(const char *pattern, char *buf, int bufsiz, ...) {
+  const char *p, *v;
+  char *p2;
+  va_list va;
+
+  va_start(va, bufsiz);
+  buf[bufsiz-1] = 0;
+  buf[bufsiz-2] = '*';
+  while((v = va_arg(va, char *)) != NULL) {
+    p = strcasestr(pattern, v);
+    if (p) {
+      strncpy(buf, p+1, bufsiz-2);
+      p2 = strchr(buf, '-');
+      if (p2) *p2=0;
+      va_end(va);
+      return p;
+    }
+  }
+  va_end(va);
+  strncpy(buf, "*", bufsiz);
+  return NULL;
+}
+
+static const char *getFontSize(const char *pattern, int *size) {
+  const char *p;
+  const char *p2=NULL;
+  int n=0;
+
+  for (p=pattern; 1; p++) {
+    if (!*p) {
+      if (p2!=NULL && n>1 && n<72) {
+	*size = n; return p2+1;
+      } else {
+	*size = 16; return NULL;
+      }
+    } else if (*p=='-') {
+      if (n>1 && n<72 && p2!=NULL) {
+	*size = n;
+	return p2+1;
+      }
+      p2=p; n=0;
+    } else if (*p>='0' && *p<='9' && p2!=NULL) {
+      n *= 10;
+      n += *p-'0';
+    } else {
+      p2=NULL; n=0;
+    }
+  }
+}
+
+BScreen::BScreen(LainWM *bb, int scrn) : ScreenInfo(bb, scrn) {
+  lainwm = bb;
+  split = 0;
+
+  event_mask = ColormapChangeMask | EnterWindowMask | PropertyChangeMask |
+	       SubstructureRedirectMask | KeyPressMask | KeyReleaseMask |
+	       ButtonPressMask | ButtonReleaseMask;
+
+  XErrorHandler old = XSetErrorHandler((XErrorHandler) anotherWMRunning);
+  XSelectInput(getBaseDisplay()->getXDisplay(), getRootWindow(), event_mask);
+  XSync(getBaseDisplay()->getXDisplay(), False);
+  XSetErrorHandler((XErrorHandler) old);
+
+  managed = running;
+  if (! managed) return;
+
+  fprintf(stderr,
+	  i18n->
+	  getMessage(
+#ifdef    NLS
+		     ScreenSet, ScreenManagingScreen,
+#else
+		     0, 0,
+#endif
+		     "BScreen::BScreen: managing screen %d "
+		     "using visual 0x%lx, depth %d\n"),
+	  getScreenNumber(), XVisualIDFromVisual(getVisual()),
+          getDepth());
+
+  rootmenu = 0;
+  resource.stylerc = 0;
+
+  resource.mstyle.t_fontset = resource.mstyle.f_fontset = resource.tstyle.fontset =
+    resource.wstyle.fontset = (XFontSet) 0;
+  resource.mstyle.t_font = resource.mstyle.f_font = resource.tstyle.font =
+    resource.wstyle.font = (XFontStruct *) 0;
+
+#ifdef    HAVE_STRFTIME
+  resource.strftime_format = 0;
+#endif
+
+#ifdef    HAVE_GETPID
+  pid_t bpid = getpid();
+
+  XChangeProperty(getBaseDisplay()->getXDisplay(), getRootWindow(),
+                  lainwm->getLainWMPidAtom(), XA_CARDINAL,
+                  sizeof(pid_t) * 8, PropModeReplace,
+                  (unsigned char *) &bpid, 1);
+#endif
+
+  XDefineCursor(getBaseDisplay()->getXDisplay(), getRootWindow(),
+                lainwm->getSessionCursor());
+
+  workspaceNames = new LinkedList<char>;
+  workspacesList = new LinkedList<Workspace>;
+  rootmenuList = new LinkedList<Rootmenu>;
+  netizenList = new LinkedList<Netizen>;
+  iconList = new LinkedList<LainWMWindow>;
+
+  image_control =
+    new BImageControl(lainwm, this, True, lainwm->getColorsPerChannel(),
+                      lainwm->getCacheLife(), lainwm->getCacheMax());
+  image_control->installRootColormap();
+  root_colormap_installed = True;
+
+  lainwm->load_rc(this);
+
+  image_control->setDither(resource.image_dither);
+
+  LoadStyle();
+
+  XGCValues gcv;
+  unsigned long gc_value_mask = GCForeground;
+  if (! i18n->multibyte()) gc_value_mask |= GCFont;
+
+  gcv.foreground = WhitePixel(getBaseDisplay()->getXDisplay(), getScreenNumber())
+                 ^ BlackPixel(getBaseDisplay()->getXDisplay(), getScreenNumber());
+  gcv.function = GXxor;
+  gcv.subwindow_mode = IncludeInferiors;
+  opGC = XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+                   GCForeground | GCFunction | GCSubwindowMode, &gcv);
+
+  gcv.foreground = resource.wstyle.l_text_focus.getPixel();
+  if (resource.wstyle.font)
+    gcv.font = resource.wstyle.font->fid;
+  resource.wstyle.l_text_focus_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.wstyle.l_text_unfocus.getPixel();
+  if (resource.wstyle.font)
+    gcv.font = resource.wstyle.font->fid;
+  resource.wstyle.l_text_unfocus_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.wstyle.b_pic_focus.getPixel();
+  resource.wstyle.b_pic_focus_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      GCForeground, &gcv);
+
+  gcv.foreground = resource.wstyle.b_pic_unfocus.getPixel();
+  resource.wstyle.b_pic_unfocus_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      GCForeground, &gcv);
+
+  gcv.foreground = resource.mstyle.t_text.getPixel();
+  if (resource.mstyle.t_font)
+    gcv.font = resource.mstyle.t_font->fid;
+  resource.mstyle.t_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.f_text.getPixel();
+  if (resource.mstyle.f_font)
+    gcv.font = resource.mstyle.f_font->fid;
+  resource.mstyle.f_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.h_text.getPixel();
+  resource.mstyle.h_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.d_text.getPixel();
+  resource.mstyle.d_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.hilite.getColor()->getPixel();
+  resource.mstyle.hilite_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.l_text.getPixel();
+  if (resource.tstyle.font)
+    gcv.font = resource.tstyle.font->fid;
+  resource.tstyle.l_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.w_text.getPixel();
+  resource.tstyle.w_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.c_text.getPixel();
+  resource.tstyle.c_text_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.b_pic.getPixel();
+  resource.tstyle.b_pic_gc =
+    XCreateGC(getBaseDisplay()->getXDisplay(), getRootWindow(),
+	      gc_value_mask, &gcv);
+
+  const char *s =  i18n->getMessage(
+#ifdef    NLS
+				    ScreenSet, ScreenPositionLength,
+#else
+				    0, 0,
+#endif
+				    "0: 0000 x 0: 0000");
+  int l = strlen(s);
+
+  if (i18n->multibyte()) {
+    XRectangle ink, logical;
+    XmbTextExtents(resource.wstyle.fontset, s, l, &ink, &logical);
+    geom_w = logical.width;
+
+    geom_h = resource.wstyle.fontset_extents->max_ink_extent.height;
+  } else {
+    geom_h = resource.wstyle.font->ascent +
+	     resource.wstyle.font->descent;
+
+    geom_w = XTextWidth(resource.wstyle.font, s, l);
+  }
+
+  geom_w += (resource.bevel_width * 2);
+  geom_h += (resource.bevel_width * 2);
+
+  XSetWindowAttributes attrib;
+  unsigned long mask = CWBorderPixel | CWColormap | CWSaveUnder;
+  attrib.border_pixel = getBorderColor()->getPixel();
+  attrib.colormap = getColormap();
+  attrib.save_under = True;
+
+  geom_window =
+    XCreateWindow(getBaseDisplay()->getXDisplay(), getRootWindow(),
+		  0, 0, geom_w, geom_h, resource.border_width, getDepth(),
+		  InputOutput, getVisual(), mask, &attrib);
+  geom_visible = False;
+
+  BTexture *geom_tex = &resource.wstyle.l_focus;
+  if (geom_tex->getTexture() & BImage_ParentRelative)
+    geom_tex = &resource.wstyle.t_focus;
+
+  if (geom_tex->getTexture() == (BImage_Flat | BImage_Solid)) {
+    geom_pixmap = None;
+    XSetWindowBackground(getBaseDisplay()->getXDisplay(), geom_window,
+			 geom_tex->getColor()->getPixel());
+  } else {
+    geom_pixmap = image_control->renderImage(geom_w, geom_h, geom_tex);
+    XSetWindowBackgroundPixmap(getBaseDisplay()->getXDisplay(),
+			       geom_window, geom_pixmap);
+  }
+
+  workspacemenu = new Workspacemenu(this);
+  iconmenu = new Iconmenu(this);
+  configmenu = new Configmenu(this);
+
+  Workspace *wkspc = (Workspace *) 0;
+  if (resource.workspaces != 0) {
+    for (int i = 0; i < resource.workspaces; ++i) {
+      wkspc = new Workspace(this, workspacesList->count());
+      workspacesList->insert(wkspc);
+      workspacemenu->insert(wkspc->getName(), wkspc->getMenu());
+    }
+  } else {
+    wkspc = new Workspace(this, workspacesList->count());
+    workspacesList->insert(wkspc);
+    workspacemenu->insert(wkspc->getName(), wkspc->getMenu());
+  }
+
+  workspacemenu->insert(i18n->
+			getMessage(
+#ifdef    NLS
+				   IconSet, IconIcons,
+#else
+				   0, 0,
+#endif
+				   "Icons"),
+			iconmenu);
+  workspacemenu->update();
+
+  current_workspace = workspacesList->first();
+  workspacemenu->setItemSelected(2, True);
+
+  ewmh.initialize(getBaseDisplay()->getXDisplay(), getRootWindow(),
+                  getWidth(), getHeight(), resource.workspaces);
+
+  toolbar = new Toolbar(this);
+  split = new Split(this);
+
+#ifdef    SLIT
+  slit = new Slit(this);
+#endif
+
+  InitMenu();
+
+  raiseWindows(0, 0);
+  rootmenu->update();
+
+  changeWorkspaceID(0);
+
+  int i;
+  unsigned int nchild;
+  Window r, p, *children;
+  XQueryTree(getBaseDisplay()->getXDisplay(), getRootWindow(), &r, &p,
+	     &children, &nchild);
+
+  for (i = 0; i < (int) nchild; i++) {
+    if (children[i] == None) continue;
+
+    XWMHints *wmhints = XGetWMHints(getBaseDisplay()->getXDisplay(),
+				    children[i]);
+
+    if (wmhints) {
+      if ((wmhints->flags & IconWindowHint) &&
+	  (wmhints->icon_window != children[i]))
+        for (int j = 0; j < (int) nchild; j++)
+          if (children[j] == wmhints->icon_window) {
+            children[j] = None;
+
+            break;
+          }
+
+      XFree(wmhints);
+    }
+  }
+
+  for (i = 0; i < (int) nchild; ++i) {
+    if (children[i] == None || (! lainwm->validateWindow(children[i])))
+      continue;
+
+    XWindowAttributes attrib;
+    if (XGetWindowAttributes(getBaseDisplay()->getXDisplay(), children[i],
+                             &attrib)) {
+      if (attrib.override_redirect) continue;
+
+      if (attrib.map_state != IsUnmapped) {
+        new LainWMWindow(lainwm, children[i], this);
+
+        LainWMWindow *win = lainwm->searchWindow(children[i]);
+        if (win) {
+          XMapRequestEvent mre;
+          mre.window = children[i];
+          win->restoreAttributes();
+	  win->mapRequestEvent(&mre);
+        }
+      }
+    }
+  }
+
+  if (! resource.sloppy_focus)
+    XSetInputFocus(getBaseDisplay()->getXDisplay(), toolbar->getWindowID(),
+		   RevertToParent, CurrentTime);
+
+  XFree(children);
+  XFlush(getBaseDisplay()->getXDisplay());
+}
+
+BScreen::~BScreen(void) {
+  if (! managed) return;
+
+  if (geom_pixmap != None)
+    image_control->removeImage(geom_pixmap);
+
+  if (geom_window != None)
+    XDestroyWindow(getBaseDisplay()->getXDisplay(), geom_window);
+
+  if (split) { delete split; split = 0; }
+  removeWorkspaceNames();
+
+  while (workspacesList->count())
+    delete workspacesList->remove(0);
+
+  while (rootmenuList->count())
+    rootmenuList->remove(0);
+
+  while (iconList->count())
+    delete iconList->remove(0);
+
+  while (netizenList->count())
+    delete netizenList->remove(0);
+
+#ifdef    HAVE_STRFTIME
+  if (resource.strftime_format)
+    delete [] resource.strftime_format;
+#endif
+
+  delete rootmenu;
+  delete workspacemenu;
+  delete iconmenu;
+  delete configmenu;
+
+#ifdef    SLIT
+  delete slit;
+#endif
+
+  delete toolbar;
+  delete image_control;
+
+  delete workspacesList;
+  delete workspaceNames;
+  delete rootmenuList;
+  delete iconList;
+  delete netizenList;
+
+  if (resource.wstyle.fontset)
+    XFreeFontSet(getBaseDisplay()->getXDisplay(), resource.wstyle.fontset);
+  if (resource.mstyle.t_fontset)
+    XFreeFontSet(getBaseDisplay()->getXDisplay(), resource.mstyle.t_fontset);
+  if (resource.mstyle.f_fontset)
+    XFreeFontSet(getBaseDisplay()->getXDisplay(), resource.mstyle.f_fontset);
+  if (resource.tstyle.fontset)
+    XFreeFontSet(getBaseDisplay()->getXDisplay(), resource.tstyle.fontset);
+
+  if (resource.wstyle.font)
+    XFreeFont(getBaseDisplay()->getXDisplay(), resource.wstyle.font);
+  if (resource.mstyle.t_font)
+    XFreeFont(getBaseDisplay()->getXDisplay(), resource.mstyle.t_font);
+  if (resource.mstyle.f_font)
+    XFreeFont(getBaseDisplay()->getXDisplay(), resource.mstyle.f_font);
+  if (resource.tstyle.font)
+    XFreeFont(getBaseDisplay()->getXDisplay(), resource.tstyle.font);
+
+  XFreeGC(getBaseDisplay()->getXDisplay(), opGC);
+
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.wstyle.l_text_focus_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.wstyle.l_text_unfocus_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.wstyle.b_pic_focus_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.wstyle.b_pic_unfocus_gc);
+
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.mstyle.t_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.mstyle.f_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.mstyle.h_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.mstyle.d_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.mstyle.hilite_gc);
+
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.tstyle.l_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.tstyle.w_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.tstyle.c_text_gc);
+  XFreeGC(getBaseDisplay()->getXDisplay(),
+	  resource.tstyle.b_pic_gc);
+}
+
+void BScreen::readDatabaseTexture(char *rname, char *rclass,
+				  BTexture *texture,
+				  unsigned long default_pixel)
+{
+  XrmValue value;
+  char *value_type;
+
+  if (XrmGetResource(resource.stylerc, rname, rclass, &value_type,
+		     &value))
+    image_control->parseTexture(texture, value.addr);
+  else
+    texture->setTexture(BImage_Solid | BImage_Flat);
+
+  if (texture->getTexture() & BImage_Solid) {
+    int clen = strlen(rclass) + 32, nlen = strlen(rname) + 32;
+
+    char *colorclass = new char[clen], *colorname = new char[nlen];
+
+    sprintf(colorclass, "%s.Color", rclass);
+    sprintf(colorname,  "%s.color", rname);
+
+    readDatabaseColor(colorname, colorclass, texture->getColor(),
+		      default_pixel);
+
+#ifdef    INTERLACE
+    sprintf(colorclass, "%s.ColorTo", rclass);
+    sprintf(colorname,  "%s.colorTo", rname);
+
+    readDatabaseColor(colorname, colorclass, texture->getColorTo(),
+                      default_pixel);
+#endif
+
+    delete [] colorclass;
+    delete [] colorname;
+
+    if ((! texture->getColor()->isAllocated()) ||
+	(texture->getTexture() & BImage_Flat))
+      return;
+
+    XColor xcol;
+
+    xcol.red = (unsigned int) (texture->getColor()->getRed() +
+			       (texture->getColor()->getRed() >> 1));
+    if (xcol.red >= 0xff) xcol.red = 0xffff;
+    else xcol.red *= 0xff;
+    xcol.green = (unsigned int) (texture->getColor()->getGreen() +
+				 (texture->getColor()->getGreen() >> 1));
+    if (xcol.green >= 0xff) xcol.green = 0xffff;
+    else xcol.green *= 0xff;
+    xcol.blue = (unsigned int) (texture->getColor()->getBlue() +
+				(texture->getColor()->getBlue() >> 1));
+    if (xcol.blue >= 0xff) xcol.blue = 0xffff;
+    else xcol.blue *= 0xff;
+
+    if (! XAllocColor(getBaseDisplay()->getXDisplay(),
+		      getColormap(), &xcol))
+      xcol.pixel = 0;
+
+    texture->getHiColor()->setPixel(xcol.pixel);
+
+    xcol.red =
+      (unsigned int) ((texture->getColor()->getRed() >> 2) +
+		      (texture->getColor()->getRed() >> 1)) * 0xff;
+    xcol.green =
+      (unsigned int) ((texture->getColor()->getGreen() >> 2) +
+		      (texture->getColor()->getGreen() >> 1)) * 0xff;
+    xcol.blue =
+      (unsigned int) ((texture->getColor()->getBlue() >> 2) +
+		      (texture->getColor()->getBlue() >> 1)) * 0xff;
+
+    if (! XAllocColor(getBaseDisplay()->getXDisplay(),
+		      getColormap(), &xcol))
+      xcol.pixel = 0;
+
+    texture->getLoColor()->setPixel(xcol.pixel);
+  } else if (texture->getTexture() & BImage_Gradient) {
+    int clen = strlen(rclass) + 10, nlen = strlen(rname) + 10;
+
+    char *colorclass = new char[clen], *colorname = new char[nlen],
+      *colortoclass = new char[clen], *colortoname = new char[nlen];
+
+    sprintf(colorclass, "%s.Color", rclass);
+    sprintf(colorname,  "%s.color", rname);
+
+    sprintf(colortoclass, "%s.ColorTo", rclass);
+    sprintf(colortoname,  "%s.colorTo", rname);
+
+    readDatabaseColor(colorname, colorclass, texture->getColor(),
+		      default_pixel);
+    readDatabaseColor(colortoname, colortoclass, texture->getColorTo(),
+		      default_pixel);
+
+    delete [] colorclass;
+    delete [] colorname;
+    delete [] colortoclass;
+    delete [] colortoname;
+  }
+}
+
+void BScreen::readDatabaseColor(char *rname, char *rclass, BColor *color,
+				unsigned long default_pixel)
+{
+  XrmValue value;
+  char *value_type;
+
+  if (XrmGetResource(resource.stylerc, rname, rclass, &value_type,
+		     &value)) {
+    image_control->parseColor(color, value.addr);
+  } else {
+
+    image_control->parseColor(color);
+    color->setPixel(default_pixel);
+  }
+}
+
+void BScreen::readDatabaseFontSet(char *rname, char *rclass, XFontSet *fontset) {
+  if (! fontset) return;
+
+  static char *defaultFont = "fixed";
+
+  Bool load_default = False;
+  XrmValue value;
+  char *value_type;
+
+  if (*fontset)
+    XFreeFontSet(getBaseDisplay()->getXDisplay(), *fontset);
+
+  if (XrmGetResource(resource.stylerc, rname, rclass, &value_type, &value)) {
+    char *fontname = value.addr;
+    if (! (*fontset = createFontSet(fontname)))
+      load_default = True;
+  } else
+    load_default = True;
+
+  if (load_default) {
+    *fontset = createFontSet(defaultFont);
+
+    if (! *fontset) {
+      fputs(i18n->
+              getMessage(
+#ifdef    NLS
+                         ScreenSet, ScreenDefaultFontLoadFail,
+#else
+                         0, 0,
+#endif
+                         "BScreen::LoadStyle(): couldn't load default font.\n"), stderr);
+      exit(2);
+    }
+  }
+}
+
+void BScreen::readDatabaseFont(char *rname, char *rclass, XFontStruct **font) {
+  if (! font) return;
+
+  static char *defaultFont = "fixed";
+
+  Bool load_default = False;
+  XrmValue value;
+  char *value_type;
+
+  if (*font)
+    XFreeFont(getBaseDisplay()->getXDisplay(), *font);
+
+  if (XrmGetResource(resource.stylerc, rname, rclass, &value_type, &value)) {
+    if ((*font = XLoadQueryFont(getBaseDisplay()->getXDisplay(),
+				value.addr)) == NULL) {
+      fprintf(stderr,
+	      i18n->
+	      getMessage(
+#ifdef    NLS
+			 ScreenSet, ScreenFontLoadFail,
+#else
+			 0, 0,
+#endif
+			 "BScreen::LoadStyle(): couldn't load font '%s'\n"),
+	      value.addr);
+
+      load_default = True;
+    }
+  } else
+    load_default = True;
+
+  if (load_default) {
+    if ((*font = XLoadQueryFont(getBaseDisplay()->getXDisplay(),
+				defaultFont)) == NULL) {
+      fputs(i18n->
+	      getMessage(
+#ifdef    NLS
+			 ScreenSet, ScreenDefaultFontLoadFail,
+#else
+			 0, 0,
+#endif
+		         "BScreen::LoadStyle(): couldn't load default font.\n"), stderr);
+      exit(2);
+    }
+  }
+}
+
+XFontSet BScreen::createFontSet(char *fontname) {
+  XFontSet fs;
+  char **missing, *def = "-";
+  int nmissing, pixel_size = 0, buf_size = 0;
+  char weight[FONT_ELEMENT_SIZE], slant[FONT_ELEMENT_SIZE];
+
+  fs = XCreateFontSet(getBaseDisplay()->getXDisplay(),
+		      fontname, &missing, &nmissing, &def);
+  if (fs && (! nmissing)) return fs;
+
+#ifdef    HAVE_SETLOCALE
+  if (! fs) {
+    if (nmissing) XFreeStringList(missing);
+
+    setlocale(LC_CTYPE, "C");
+    fs = XCreateFontSet(getBaseDisplay()->getXDisplay(), fontname,
+			&missing, &nmissing, &def);
+    setlocale(LC_CTYPE, "");
+  }
+#endif
+
+  if (fs) {
+    XFontStruct **fontstructs;
+    char **fontnames;
+    XFontsOfFontSet(fs, &fontstructs, &fontnames);
+    fontname = fontnames[0];
+  }
+
+  getFontElement(fontname, weight, FONT_ELEMENT_SIZE,
+		 "-medium-", "-bold-", "-demibold-", "-regular-", NULL);
+  getFontElement(fontname, slant, FONT_ELEMENT_SIZE,
+		 "-r-", "-i-", "-o-", "-ri-", "-ro-", NULL);
+  getFontSize(fontname, &pixel_size);
+
+  if (! strcmp(weight, "*")) strncpy(weight, "medium", FONT_ELEMENT_SIZE);
+  if (! strcmp(slant, "*")) strncpy(slant, "r", FONT_ELEMENT_SIZE);
+  if (pixel_size < 3) pixel_size = 3;
+  else if (pixel_size > 97) pixel_size = 97;
+
+  buf_size = strlen(fontname) + (FONT_ELEMENT_SIZE * 2) + 64;
+  char *pattern2 = new char[buf_size];
+  snprintf(pattern2, buf_size - 1,
+	   "%s,"
+	   "-*-*-%s-%s-*-*-%d-*-*-*-*-*-*-*,"
+	   "-*-*-*-*-*-*-%d-*-*-*-*-*-*-*,*",
+	   fontname, weight, slant, pixel_size, pixel_size);
+  fontname = pattern2;
+
+  if (nmissing) XFreeStringList(missing);
+  if (fs) XFreeFontSet(getBaseDisplay()->getXDisplay(), fs);
+
+  fs = XCreateFontSet(getBaseDisplay()->getXDisplay(), fontname,
+		      &missing, &nmissing, &def);
+  delete [] pattern2;
+
+  return fs;
+}
+
+void BScreen::reconfigure(void) {
+  LoadStyle();
+
+  XGCValues gcv;
+  unsigned long gc_value_mask = GCForeground;
+  if (! i18n->multibyte()) gc_value_mask |= GCFont;
+
+  gcv.foreground = WhitePixel(getBaseDisplay()->getXDisplay(),
+			      getScreenNumber());
+  gcv.function = GXinvert;
+  gcv.subwindow_mode = IncludeInferiors;
+  XChangeGC(getBaseDisplay()->getXDisplay(), opGC,
+	    GCForeground | GCFunction | GCSubwindowMode, &gcv);
+
+  gcv.foreground = resource.wstyle.l_text_focus.getPixel();
+  if (resource.wstyle.font)
+    gcv.font = resource.wstyle.font->fid;
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.wstyle.l_text_focus_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.wstyle.l_text_unfocus.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.wstyle.l_text_unfocus_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.wstyle.b_pic_focus.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.wstyle.b_pic_focus_gc,
+	    GCForeground, &gcv);
+
+  gcv.foreground = resource.wstyle.b_pic_unfocus.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.wstyle.b_pic_unfocus_gc,
+	    GCForeground, &gcv);
+
+  gcv.foreground = resource.mstyle.t_text.getPixel();
+  if (resource.mstyle.t_font)
+    gcv.font = resource.mstyle.t_font->fid;
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.mstyle.t_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.f_text.getPixel();
+  if (resource.mstyle.f_font)
+    gcv.font = resource.mstyle.f_font->fid;
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.mstyle.f_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.h_text.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.mstyle.h_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.d_text.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.mstyle.d_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.mstyle.hilite.getColor()->getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.mstyle.hilite_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.l_text.getPixel();
+  if (resource.tstyle.font)
+    gcv.font = resource.tstyle.font->fid;
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.tstyle.l_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.w_text.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.tstyle.w_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.c_text.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.tstyle.c_text_gc,
+	    gc_value_mask, &gcv);
+
+  gcv.foreground = resource.tstyle.b_pic.getPixel();
+  XChangeGC(getBaseDisplay()->getXDisplay(), resource.tstyle.b_pic_gc,
+	    gc_value_mask, &gcv);
+
+  const char *s = i18n->getMessage(
+#ifdef    NLS
+				   ScreenSet, ScreenPositionLength,
+#else
+				   0, 0,
+#endif
+				   "0: 0000 x 0: 0000");
+  int l = strlen(s);
+
+  if (i18n->multibyte()) {
+    XRectangle ink, logical;
+    XmbTextExtents(resource.wstyle.fontset, s, l, &ink, &logical);
+    geom_w = logical.width;
+
+    geom_h = resource.wstyle.fontset_extents->max_ink_extent.height;
+  } else {
+    geom_w = XTextWidth(resource.wstyle.font, s, l);
+
+    geom_h = resource.wstyle.font->ascent +
+	     resource.wstyle.font->descent;
+  }
+
+  geom_w += (resource.bevel_width * 2);
+  geom_h += (resource.bevel_width * 2);
+
+  Pixmap tmp = geom_pixmap;
+  if (resource.wstyle.l_focus.getTexture() & BImage_ParentRelative) {
+    if (resource.wstyle.t_focus.getTexture() ==
+	                              (BImage_Flat | BImage_Solid)) {
+      geom_pixmap = None;
+      XSetWindowBackground(getBaseDisplay()->getXDisplay(), geom_window,
+			 resource.wstyle.t_focus.getColor()->getPixel());
+    } else {
+      geom_pixmap = image_control->renderImage(geom_w, geom_h,
+					       &resource.wstyle.t_focus);
+      XSetWindowBackgroundPixmap(getBaseDisplay()->getXDisplay(),
+				 geom_window, geom_pixmap);
+    }
+  } else {
+    if (resource.wstyle.l_focus.getTexture() ==
+	                              (BImage_Flat | BImage_Solid)) {
+      geom_pixmap = None;
+      XSetWindowBackground(getBaseDisplay()->getXDisplay(), geom_window,
+			 resource.wstyle.l_focus.getColor()->getPixel());
+    } else {
+      geom_pixmap = image_control->renderImage(geom_w, geom_h,
+					       &resource.wstyle.l_focus);
+      XSetWindowBackgroundPixmap(getBaseDisplay()->getXDisplay(),
+				 geom_window, geom_pixmap);
+    }
+  }
+  if (tmp) image_control->removeImage(tmp);
+
+  XSetWindowBorderWidth(getBaseDisplay()->getXDisplay(), geom_window,
+                        resource.border_width);
+  XSetWindowBorder(getBaseDisplay()->getXDisplay(), geom_window,
+                   resource.border_color.getPixel());
+
+  workspacemenu->reconfigure();
+  iconmenu->reconfigure();
+
+  {
+    int remember_sub = rootmenu->getCurrentSubmenu();
+    InitMenu();
+    raiseWindows(0, 0);
+    rootmenu->reconfigure();
+    rootmenu->drawSubmenu(remember_sub);
+  }
+
+  configmenu->reconfigure();
+
+  toolbar->reconfigure();
+
+#ifdef    SLIT
+  slit->reconfigure();
+#endif
+
+  LinkedListIterator<Workspace> wit(workspacesList);
+  for (; wit.current(); wit++)
+    wit.current()->reconfigure();
+
+  LinkedListIterator<LainWMWindow> iit(iconList);
+  for (; iit.current(); iit++)
+    if (iit.current()->validateClient())
+      iit.current()->reconfigure();
+
+  image_control->timeout();
+}
+
+void BScreen::rereadMenu(void) {
+  InitMenu();
+  raiseWindows(0, 0);
+
+  rootmenu->reconfigure();
+}
+
+void BScreen::removeWorkspaceNames(void) {
+  while (workspaceNames->count())
+   delete [] workspaceNames->remove(0);
+}
+
+void BScreen::LoadStyle(void) {
+  resource.stylerc = XrmGetFileDatabase(lainwm->getStyleFilename());
+  if (! resource.stylerc)
+    resource.stylerc = XrmGetFileDatabase(lainwm_default_style());
+
+  XrmValue value;
+  char *value_type;
+
+  if (i18n->multibyte()) {
+    readDatabaseFontSet("window.font", "Window.Font",
+			&resource.wstyle.fontset);
+    readDatabaseFontSet("toolbar.font", "Toolbar.Font",
+			&resource.tstyle.fontset);
+    readDatabaseFontSet("menu.title.font", "Menu.Title.Font",
+			&resource.mstyle.t_fontset);
+    readDatabaseFontSet("menu.frame.font", "Menu.Frame.Font",
+			&resource.mstyle.f_fontset);
+
+    resource.mstyle.t_fontset_extents =
+      XExtentsOfFontSet(resource.mstyle.t_fontset);
+    resource.mstyle.f_fontset_extents =
+      XExtentsOfFontSet(resource.mstyle.f_fontset);
+    resource.tstyle.fontset_extents =
+      XExtentsOfFontSet(resource.tstyle.fontset);
+    resource.wstyle.fontset_extents =
+      XExtentsOfFontSet(resource.wstyle.fontset);
+  } else {
+    readDatabaseFont("window.font", "Window.Font",
+		     &resource.wstyle.font);
+    readDatabaseFont("menu.title.font", "Menu.Title.Font",
+		     &resource.mstyle.t_font);
+    readDatabaseFont("menu.frame.font", "Menu.Frame.Font",
+		     &resource.mstyle.f_font);
+    readDatabaseFont("toolbar.font", "Toolbar.Font",
+		     &resource.tstyle.font);
+  }
+
+  readDatabaseTexture("window.title.focus", "Window.Title.Focus",
+		      &resource.wstyle.t_focus,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.title.unfocus", "Window.Title.Unfocus",
+		      &resource.wstyle.t_unfocus,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.label.focus", "Window.Label.Focus",
+		      &resource.wstyle.l_focus,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.label.unfocus", "Window.Label.Unfocus",
+		      &resource.wstyle.l_unfocus,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.handle.focus", "Window.Handle.Focus",
+		      &resource.wstyle.h_focus,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.handle.unfocus", "Window.Handle.Unfocus",
+		      &resource.wstyle.h_unfocus,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.grip.focus", "Window.Grip.Focus",
+                      &resource.wstyle.g_focus,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.grip.unfocus", "Window.Grip.Unfocus",
+                      &resource.wstyle.g_unfocus,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.button.focus", "Window.Button.Focus",
+		      &resource.wstyle.b_focus,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.button.unfocus", "Window.Button.Unfocus",
+		      &resource.wstyle.b_unfocus,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("window.button.pressed", "Window.Button.Pressed",
+		      &resource.wstyle.b_pressed,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseColor("window.frame.focusColor",
+		    "Window.Frame.FocusColor",
+		    &resource.wstyle.f_focus,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("window.frame.unfocusColor",
+		    "Window.Frame.UnfocusColor",
+		    &resource.wstyle.f_unfocus,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("window.label.focus.textColor",
+		    "Window.Label.Focus.TextColor",
+		    &resource.wstyle.l_text_focus,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("window.label.unfocus.textColor",
+		    "Window.Label.Unfocus.TextColor",
+		    &resource.wstyle.l_text_unfocus,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("window.button.focus.picColor",
+		    "Window.Button.Focus.PicColor",
+		    &resource.wstyle.b_pic_focus,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("window.button.unfocus.picColor",
+		    "Window.Button.Unfocus.PicColor",
+		    &resource.wstyle.b_pic_unfocus,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+
+  if (XrmGetResource(resource.stylerc, "window.justify", "Window.Justify",
+		     &value_type, &value)) {
+    if (strstr(value.addr, "right") || strstr(value.addr, "Right"))
+      resource.wstyle.justify = BScreen::RightJustify;
+    else if (strstr(value.addr, "center") || strstr(value.addr, "Center"))
+      resource.wstyle.justify = BScreen::CenterJustify;
+    else
+      resource.wstyle.justify = BScreen::LeftJustify;
+  } else
+    resource.wstyle.justify = BScreen::LeftJustify;
+
+  readDatabaseTexture("toolbar", "Toolbar",
+		      &resource.tstyle.toolbar,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("toolbar.label", "Toolbar.Label",
+		      &resource.tstyle.label,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("toolbar.windowLabel", "Toolbar.WindowLabel",
+		      &resource.tstyle.window,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("toolbar.button", "Toolbar.Button",
+		      &resource.tstyle.button,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("toolbar.button.pressed", "Toolbar.Button.Pressed",
+		      &resource.tstyle.pressed,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("toolbar.clock", "Toolbar.Clock",
+		      &resource.tstyle.clock,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseColor("toolbar.label.textColor", "Toolbar.Label.TextColor",
+		    &resource.tstyle.l_text,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("toolbar.windowLabel.textColor",
+		    "Toolbar.WindowLabel.TextColor",
+		    &resource.tstyle.w_text,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("toolbar.clock.textColor", "Toolbar.Clock.TextColor",
+		    &resource.tstyle.c_text,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("toolbar.button.picColor", "Toolbar.Button.PicColor",
+		    &resource.tstyle.b_pic,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+
+  if (XrmGetResource(resource.stylerc, "toolbar.justify",
+		     "Toolbar.Justify", &value_type, &value)) {
+    if (strstr(value.addr, "right") || strstr(value.addr, "Right"))
+      resource.tstyle.justify = BScreen::RightJustify;
+    else if (strstr(value.addr, "center") || strstr(value.addr, "Center"))
+      resource.tstyle.justify = BScreen::CenterJustify;
+    else
+      resource.tstyle.justify = BScreen::LeftJustify;
+  } else
+    resource.tstyle.justify = BScreen::LeftJustify;
+
+  readDatabaseTexture("menu.title", "Menu.Title",
+		      &resource.mstyle.title,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("menu.frame", "Menu.Frame",
+		      &resource.mstyle.frame,
+		      BlackPixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseTexture("menu.hilite", "Menu.Hilite",
+		      &resource.mstyle.hilite,
+		      WhitePixel(getBaseDisplay()->getXDisplay(),
+				 getScreenNumber()));
+  readDatabaseColor("menu.title.textColor", "Menu.Title.TextColor",
+		    &resource.mstyle.t_text,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("menu.frame.textColor", "Menu.Frame.TextColor",
+		    &resource.mstyle.f_text,
+		    WhitePixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("menu.frame.disableColor", "Menu.Frame.DisableColor",
+		    &resource.mstyle.d_text,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+  readDatabaseColor("menu.hilite.textColor", "Menu.Hilite.TextColor",
+		    &resource.mstyle.h_text,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+
+  if (XrmGetResource(resource.stylerc, "menu.title.justify",
+		     "Menu.Title.Justify",
+		     &value_type, &value)) {
+    if (strstr(value.addr, "right") || strstr(value.addr, "Right"))
+      resource.mstyle.t_justify = BScreen::RightJustify;
+    else if (strstr(value.addr, "center") || strstr(value.addr, "Center"))
+      resource.mstyle.t_justify = BScreen::CenterJustify;
+    else
+      resource.mstyle.t_justify = BScreen::LeftJustify;
+  } else
+    resource.mstyle.t_justify = BScreen::LeftJustify;
+
+  if (XrmGetResource(resource.stylerc, "menu.frame.justify",
+		     "Menu.Frame.Justify",
+		     &value_type, &value)) {
+    if (strstr(value.addr, "right") || strstr(value.addr, "Right"))
+      resource.mstyle.f_justify = BScreen::RightJustify;
+    else if (strstr(value.addr, "center") || strstr(value.addr, "Center"))
+      resource.mstyle.f_justify = BScreen::CenterJustify;
+    else
+      resource.mstyle.f_justify = BScreen::LeftJustify;
+  } else
+    resource.mstyle.f_justify = BScreen::LeftJustify;
+
+  if (XrmGetResource(resource.stylerc, "menu.bullet", "Menu.Bullet",
+                     &value_type, &value)) {
+    if (! strncasecmp(value.addr, "empty", value.size))
+      resource.mstyle.bullet = Basemenu::Empty;
+    else if (! strncasecmp(value.addr, "square", value.size))
+      resource.mstyle.bullet = Basemenu::Square;
+    else if (! strncasecmp(value.addr, "diamond", value.size))
+      resource.mstyle.bullet = Basemenu::Diamond;
+    else
+      resource.mstyle.bullet = Basemenu::Triangle;
+  } else
+    resource.mstyle.bullet = Basemenu::Triangle;
+
+  if (XrmGetResource(resource.stylerc, "menu.bullet.position",
+                     "Menu.Bullet.Position", &value_type, &value)) {
+    if (! strncasecmp(value.addr, "right", value.size))
+      resource.mstyle.bullet_pos = Basemenu::Right;
+    else
+      resource.mstyle.bullet_pos = Basemenu::Left;
+  } else
+    resource.mstyle.bullet_pos = Basemenu::Left;
+
+  readDatabaseColor("borderColor", "BorderColor", &resource.border_color,
+		    BlackPixel(getBaseDisplay()->getXDisplay(),
+			       getScreenNumber()));
+
+  if (XrmGetResource(resource.stylerc, "handleWidth", "HandleWidth",
+                     &value_type, &value)) {
+    if (sscanf(value.addr, "%u", &resource.handle_width) != 1 ||
+	resource.handle_width > getWidth() / 2 || resource.handle_width == 0)
+      resource.handle_width = 6;
+  } else
+    resource.handle_width = 6;
+
+  if (XrmGetResource(resource.stylerc, "borderWidth", "BorderWidth",
+                     &value_type, &value)) {
+    if (sscanf(value.addr, "%u", &resource.border_width) != 1)
+      resource.border_width = 1;
+  } else
+    resource.border_width = 1;
+
+  resource.border_width_2x = resource.border_width * 2;
+
+  if (XrmGetResource(resource.stylerc, "bevelWidth", "BevelWidth",
+                     &value_type, &value)) {
+    if (sscanf(value.addr, "%u", &resource.bevel_width) != 1 ||
+	resource.bevel_width > getWidth() / 2 || resource.bevel_width == 0)
+      resource.bevel_width = 3;
+  } else
+    resource.bevel_width = 3;
+
+  if (XrmGetResource(resource.stylerc, "frameWidth", "FrameWidth",
+                     &value_type, &value)) {
+    if (sscanf(value.addr, "%u", &resource.frame_width) != 1 ||
+	resource.frame_width > getWidth() / 2)
+      resource.frame_width = resource.bevel_width;
+  } else
+    resource.frame_width = resource.bevel_width;
+
+  if (XrmGetResource(resource.stylerc,
+                     "rootCommand",
+                     "RootCommand", &value_type, &value)) {
+#ifndef    __EMX__
+    char displaystring[MAXPATHLEN];
+    snprintf(displaystring, sizeof(displaystring), "DISPLAY=%s",
+	    DisplayString(getBaseDisplay()->getXDisplay()));
+    snprintf(displaystring + strlen(displaystring) - 1,
+             sizeof(displaystring) - strlen(displaystring) + 1, "%d",
+	    getScreenNumber());
+
+    bexec(value.addr, displaystring);
+#else
+    spawnlp(P_NOWAIT, "cmd.exe", "cmd.exe", "/c", value.addr, NULL);
+#endif
+  }
+
+  XrmDestroyDatabase(resource.stylerc);
+}
+
+void BScreen::addIcon(LainWMWindow *w) {
+  if (! w) return;
+
+  w->setWorkspace(-1);
+  w->setWindowNumber(iconList->count());
+
+  iconList->insert(w);
+
+  iconmenu->insert((const char **) w->getIconTitle());
+  iconmenu->update();
+}
+
+void BScreen::removeIcon(LainWMWindow *w) {
+  if (! w) return;
+
+  iconList->remove(w->getWindowNumber());
+
+  iconmenu->remove(w->getWindowNumber());
+  iconmenu->update();
+
+  LinkedListIterator<LainWMWindow> it(iconList);
+  for (int i = 0; it.current(); it++, i++)
+    it.current()->setWindowNumber(i);
+}
+
+LainWMWindow *BScreen::getIcon(int index) {
+  if (index >= 0 && index < iconList->count())
+    return iconList->find(index);
+
+  return (LainWMWindow *) 0;
+}
+
+int BScreen::addWorkspace(void) {
+  Workspace *wkspc = new Workspace(this, workspacesList->count());
+  workspacesList->insert(wkspc);
+
+  workspacemenu->insert(wkspc->getName(), wkspc->getMenu(),
+			wkspc->getWorkspaceID() + 1);
+  workspacemenu->update();
+
+  toolbar->reconfigure();
+
+  updateNetizenWorkspaceCount();
+
+  return workspacesList->count();
+}
+
+int BScreen::removeLastWorkspace(void) {
+  if (workspacesList->count() > 1) {
+    Workspace *wkspc = workspacesList->last();
+
+    if (current_workspace->getWorkspaceID() == wkspc->getWorkspaceID())
+      changeWorkspaceID(current_workspace->getWorkspaceID() - 1);
+
+    wkspc->removeAll();
+
+    workspacemenu->remove(wkspc->getWorkspaceID() + 2);
+    workspacemenu->update();
+
+    workspacesList->remove(wkspc);
+    delete wkspc;
+
+    toolbar->reconfigure();
+
+    updateNetizenWorkspaceCount();
+
+    return workspacesList->count();
+  }
+
+  return 0;
+}
+
+void BScreen::changeWorkspaceID(int id) {
+  if (! current_workspace) return;
+
+  if (id != current_workspace->getWorkspaceID()) {
+    current_workspace->hideAll();
+    int split_from = current_workspace->getWorkspaceID();
+
+    workspacemenu->setItemSelected(current_workspace->getWorkspaceID() + 2,
+				   False);
+
+    if (lainwm->getFocusedWindow() &&
+	lainwm->getFocusedWindow()->getScreen() == this &&
+        (! lainwm->getFocusedWindow()->isStuck())) {
+      current_workspace->setLastFocusedWindow(lainwm->getFocusedWindow());
+      lainwm->setFocusedWindow((LainWMWindow *) 0);
+    }
+
+    current_workspace = getWorkspace(id);
+
+    workspacemenu->setItemSelected(current_workspace->getWorkspaceID() + 2,
+				   True);
+    toolbar->redrawWorkspaceLabel(True);
+
+    current_workspace->showAll();
+    if (split) split->workspaceChanged(split_from, current_workspace->getWorkspaceID());
+
+    if (resource.focus_last && current_workspace->getLastFocusedWindow()) {
+      XSync(lainwm->getXDisplay(), False);
+      current_workspace->getLastFocusedWindow()->setInputFocus();
+    }
+  }
+
+  ewmh.setDesktop(current_workspace->getWorkspaceID());
+  updateNetizenCurrentWorkspace();
+}
+
+void BScreen::addNetizen(Netizen *n) {
+  netizenList->insert(n);
+
+  n->sendWorkspaceCount();
+  n->sendCurrentWorkspace();
+
+  LinkedListIterator<Workspace> it(workspacesList);
+  for (; it.current(); it++) {
+    int i;
+    for (i = 0; i < it.current()->getCount(); i++)
+      n->sendWindowAdd(it.current()->getWindow(i)->getClientWindow(),
+                       it.current()->getWorkspaceID());
+  }
+
+  Window f = ((lainwm->getFocusedWindow()) ?
+              lainwm->getFocusedWindow()->getClientWindow() : None);
+  n->sendWindowFocus(f);
+}
+
+void BScreen::removeNetizen(Window w) {
+  LinkedListIterator<Netizen> it(netizenList);
+  int i = 0;
+
+  for (; it.current(); it++, i++)
+    if (it.current()->getWindowID() == w) {
+      Netizen *n = netizenList->remove(i);
+      delete n;
+
+      break;
+    }
+}
+
+void BScreen::updateNetizenCurrentWorkspace(void) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendCurrentWorkspace();
+}
+
+void BScreen::updateNetizenWorkspaceCount(void) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendWorkspaceCount();
+}
+
+void BScreen::updateNetizenWindowFocus(void) {
+  LinkedListIterator<Netizen> it(netizenList);
+  Window f = ((lainwm->getFocusedWindow()) ?
+              lainwm->getFocusedWindow()->getClientWindow() : None);
+  for (; it.current(); it++)
+    it.current()->sendWindowFocus(f);
+}
+
+void BScreen::updateNetizenWindowAdd(Window w, unsigned long p) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendWindowAdd(w, p);
+}
+
+void BScreen::updateNetizenWindowDel(Window w) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendWindowDel(w);
+}
+
+void BScreen::updateNetizenWindowRaise(Window w) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendWindowRaise(w);
+}
+
+void BScreen::updateNetizenWindowLower(Window w) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendWindowLower(w);
+}
+
+void BScreen::updateNetizenConfigNotify(XEvent *e) {
+  LinkedListIterator<Netizen> it(netizenList);
+  for (; it.current(); it++)
+    it.current()->sendConfigNotify(e);
+}
+
+void BScreen::raiseWindows(Window *workspace_stack, int num) {
+  Window *session_stack = new
+    Window[(num + workspacesList->count() + rootmenuList->count() + 13)];
+  int i = 0, k = num;
+
+  XRaiseWindow(getBaseDisplay()->getXDisplay(), iconmenu->getWindowID());
+  *(session_stack + i++) = iconmenu->getWindowID();
+
+  LinkedListIterator<Workspace> wit(workspacesList);
+  for (; wit.current(); wit++)
+    *(session_stack + i++) = wit.current()->getMenu()->getWindowID();
+
+  *(session_stack + i++) = workspacemenu->getWindowID();
+
+  *(session_stack + i++) = configmenu->getFocusmenu()->getWindowID();
+  *(session_stack + i++) = configmenu->getPlacementmenu()->getWindowID();
+  *(session_stack + i++) = configmenu->getWindowID();
+
+#ifdef    SLIT
+  *(session_stack + i++) = slit->getMenu()->getDirectionmenu()->getWindowID();
+  *(session_stack + i++) = slit->getMenu()->getPlacementmenu()->getWindowID();
+  *(session_stack + i++) = slit->getMenu()->getWindowID();
+#endif
+
+  *(session_stack + i++) =
+    toolbar->getMenu()->getPlacementmenu()->getWindowID();
+  *(session_stack + i++) = toolbar->getMenu()->getWindowID();
+
+  LinkedListIterator<Rootmenu> rit(rootmenuList);
+  for (; rit.current(); rit++)
+    *(session_stack + i++) = rit.current()->getWindowID();
+  *(session_stack + i++) = rootmenu->getWindowID();
+
+  if (toolbar->isOnTop())
+    *(session_stack + i++) = toolbar->getWindowID();
+
+#ifdef    SLIT
+  if (slit->isOnTop())
+    *(session_stack + i++) = slit->getWindowID();
+#endif
+
+  while (k--)
+    *(session_stack + i++) = *(workspace_stack + k);
+
+  XRestackWindows(getBaseDisplay()->getXDisplay(), session_stack, i);
+
+  delete [] session_stack;
+}
+
+#ifdef    HAVE_STRFTIME
+void BScreen::saveStrftimeFormat(char *format) {
+  if (resource.strftime_format)
+    delete [] resource.strftime_format;
+
+  resource.strftime_format = bstrdup(format);
+}
+#endif
+
+void BScreen::addWorkspaceName(char *name) {
+  workspaceNames->insert(bstrdup(name));
+}
+
+void BScreen::getNameOfWorkspace(int id, char **name) {
+  if (id >= 0 && id < workspaceNames->count()) {
+    char *wkspc_name = workspaceNames->find(id);
+
+    if (wkspc_name)
+      *name = bstrdup(wkspc_name);
+  } else
+    *name = 0;
+}
+
+void BScreen::reassociateWindow(LainWMWindow *w, int wkspc_id, Bool ignore_sticky) {
+  if (! w) return;
+
+  if (wkspc_id == -1)
+    wkspc_id = current_workspace->getWorkspaceID();
+
+  if (w->getWorkspaceNumber() == wkspc_id)
+    return;
+
+  if (w->isIconic()) {
+    removeIcon(w);
+    getWorkspace(wkspc_id)->addWindow(w);
+  } else if (ignore_sticky || ! w->isStuck()) {
+    getWorkspace(w->getWorkspaceNumber())->removeWindow(w);
+    getWorkspace(wkspc_id)->addWindow(w);
+  }
+}
+
+void BScreen::nextFocus(void) {
+  Bool have_focused = False;
+  int focused_window_number = -1;
+  LainWMWindow *next;
+
+  if (lainwm->getFocusedWindow())
+    if (lainwm->getFocusedWindow()->getScreen()->getScreenNumber() ==
+	getScreenNumber()) {
+      have_focused = True;
+      focused_window_number = lainwm->getFocusedWindow()->getWindowNumber();
+    }
+
+  if ((getCurrentWorkspace()->getCount() > 1) && have_focused) {
+    int next_window_number = focused_window_number;
+    do {
+      if ((++next_window_number) >= getCurrentWorkspace()->getCount())
+	next_window_number = 0;
+
+      next = getCurrentWorkspace()->getWindow(next_window_number);
+    } while ((! next->setInputFocus()) && (next_window_number !=
+					   focused_window_number));
+
+    if (next_window_number != focused_window_number)
+      getCurrentWorkspace()->raiseWindow(next);
+  } else if (getCurrentWorkspace()->getCount() >= 1) {
+    next = current_workspace->getWindow(0);
+
+    current_workspace->raiseWindow(next);
+    next->setInputFocus();
+  }
+}
+
+void BScreen::prevFocus(void) {
+  Bool have_focused = False;
+  int focused_window_number = -1;
+  LainWMWindow *prev;
+
+  if (lainwm->getFocusedWindow())
+    if (lainwm->getFocusedWindow()->getScreen()->getScreenNumber() ==
+	getScreenNumber()) {
+      have_focused = True;
+      focused_window_number = lainwm->getFocusedWindow()->getWindowNumber();
+    }
+
+  if ((getCurrentWorkspace()->getCount() > 1) && have_focused) {
+    int prev_window_number = focused_window_number;
+    do {
+      if ((--prev_window_number) < 0)
+	prev_window_number = getCurrentWorkspace()->getCount() - 1;
+
+      prev = getCurrentWorkspace()->getWindow(prev_window_number);
+    } while ((! prev->setInputFocus()) && (prev_window_number !=
+					   focused_window_number));
+
+    if (prev_window_number != focused_window_number)
+      getCurrentWorkspace()->raiseWindow(prev);
+  } else if (getCurrentWorkspace()->getCount() >= 1) {
+    prev = current_workspace->getWindow(0);
+
+    current_workspace->raiseWindow(prev);
+    prev->setInputFocus();
+  }
+}
+
+void BScreen::raiseFocus(void) {
+  Bool have_focused = False;
+  int focused_window_number = -1;
+
+  if (lainwm->getFocusedWindow())
+    if (lainwm->getFocusedWindow()->getScreen()->getScreenNumber() ==
+	getScreenNumber()) {
+      have_focused = True;
+      focused_window_number = lainwm->getFocusedWindow()->getWindowNumber();
+    }
+
+  if ((getCurrentWorkspace()->getCount() > 1) && have_focused)
+    getWorkspace(lainwm->getFocusedWindow()->getWorkspaceNumber())->
+      raiseWindow(lainwm->getFocusedWindow());
+}
+
+void BScreen::InitMenu(void) {
+  if (rootmenu) {
+    while (rootmenuList->count())
+      rootmenuList->remove(0);
+
+    while (rootmenu->getCount())
+      rootmenu->remove(0);
+  } else
+    rootmenu = new Rootmenu(this);
+
+  Bool defaultMenu = True;
+
+  if (lainwm->getMenuFilename()) {
+    FILE *menu_file = fopen(lainwm->getMenuFilename(), "r");
+
+    if (menu_file) {
+      if (! feof(menu_file)) {
+	char line[1024], label[1024];
+	memset(line, 0, 1024);
+	memset(label, 0, 1024);
+
+	while (fgets(line, 1024, menu_file) && ! feof(menu_file)) {
+	  if (line[0] != '#') {
+	    int i, key = 0, index = -1, len = strlen(line);
+
+	    key = 0;
+	    for (i = 0; i < len; i++)
+	      if (line[i] == '[') index = 0;
+	      else if (line[i] == ']') break;
+	      else if (line[i] != ' ')
+		if (index++ >= 0)
+		  key += tolower(line[i]);
+
+	    if (key == 517) {
+	      index = -1;
+	      for (i = index; i < len; i++)
+		if (line[i] == '(') index = 0;
+		else if (line[i] == ')') break;
+		else if (index++ >= 0) {
+		  if (line[i] == '\\' && i < len - 1) i++;
+		  label[index - 1] = line[i];
+		}
+
+	      if (index == -1) index = 0;
+	      label[index] = '\0';
+
+	      rootmenu->setLabel(label);
+	      defaultMenu = parseMenuFile(menu_file, rootmenu);
+	      break;
+	    }
+	  }
+	}
+      } else
+	fprintf(stderr,
+		i18n->getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenEmptyMenuFile,
+#else
+				 0, 0,
+#endif
+				 "%s: Empty menu file"),
+		lainwm->getMenuFilename());
+
+      fclose(menu_file);
+    } else
+      perror(lainwm->getMenuFilename());
+  }
+
+  if (defaultMenu) {
+    rootmenu->setInternalMenu();
+    rootmenu->insert(i18n->getMessage(
+#ifdef    NLS
+				      ScreenSet, Screenxterm,
+#else
+				      0, 0,
+#endif
+				      "xterm"),
+		     BScreen::Execute,
+		     i18n->getMessage(
+#ifdef    NLS
+				      ScreenSet, Screenxterm,
+#else
+				      0, 0,
+#endif
+				      "xterm"));
+    rootmenu->insert(i18n->getMessage(
+#ifdef    NLS
+				      ScreenSet, ScreenRestart,
+#else
+				      0, 0,
+#endif
+				      "Restart"),
+		     BScreen::Restart);
+    rootmenu->insert(i18n->getMessage(
+#ifdef    NLS
+				      ScreenSet, ScreenExit,
+#else
+				      0, 0,
+#endif
+				      "Exit"),
+		     BScreen::Exit);
+  } else
+    lainwm->saveMenuFilename(lainwm->getMenuFilename());
+}
+
+Bool BScreen::parseMenuFile(FILE *file, Rootmenu *menu) {
+  char line[1024], label[1024], command[1024];
+
+  while (! feof(file)) {
+    memset(line, 0, 1024);
+    memset(label, 0, 1024);
+    memset(command, 0, 1024);
+
+    if (fgets(line, 1024, file)) {
+      if (line[0] != '#') {
+	register int i, key = 0, parse = 0, index = -1,
+		line_length = strlen(line), label_length = 0, command_length = 0;
+
+	key = 0;
+	for (i = 0; i < line_length; i++)
+	  if (line[i] == '[') parse = 1;
+	  else if (line[i] == ']') break;
+	  else if (line[i] != ' ')
+	    if (parse)
+	      key += tolower(line[i]);
+
+	parse = 0;
+
+	for (i = 0; i < line_length; i++)
+	  if (line[i] == '(') {
+	    index = 0;
+	    parse = 1;
+	  } else if (line[i] == ')') break;
+	  else if (index++ >= 0) {
+	    if (line[i] == '\\' && i < line_length - 1) i++;
+	    label[index - 1] = line[i];
+	  }
+
+	if (parse) {
+	  label[index] = '\0';
+	  label_length = index;
+	} else {
+	  label[0] = '\0';
+	  label_length = 0;
+	}
+
+	parse = 0;
+	index = -1;
+	for (i = 0; i < line_length; i++)
+	  if (line[i] == '{') {
+	    index = 0;
+	    parse = 1;
+	  } else if (line[i] == '}') break;
+	  else if (index++ >= 0) {
+	    if (line[i] == '\\' && i < line_length - 1) i++;
+	    command[index - 1] = line[i];
+	  }
+
+	if (parse) {
+	  command[index] = '\0';
+	  command_length = index;
+	} else {
+	  command[0] = '\0';
+	  command_length = 0;
+	}
+
+	switch (key) {
+        case 311:
+          return ((menu->getCount() == 0) ? True : False);
+
+          break;
+
+        case 333:
+	  menu->insert(label);
+
+	  break;
+
+	case 421:
+	  if ((! *label) && (! *command)) {
+	    fputs(i18n->getMessage(
+#ifdef    NLS
+				     ScreenSet, ScreenEXECError,
+#else
+				     0, 0,
+#endif
+				     "BScreen::parseMenuFile: [exec] error, "
+				     "no menu label and/or command defined\n"), stderr);
+	    continue;
+	  }
+
+	  menu->insert(label, BScreen::Execute, command);
+
+	  break;
+
+	case 442:
+	  if (! *label) {
+	    fputs(i18n->getMessage(
+#ifdef    NLS
+				     ScreenSet, ScreenEXITError,
+#else
+				     0, 0,
+#endif
+				     "BScreen::parseMenuFile: [exit] error, "
+				     "no menu label defined\n"), stderr);
+	    continue;
+	  }
+
+	  menu->insert(label, BScreen::Exit);
+
+	  break;
+
+	case 561:
+	  {
+	    if ((! *label) || (! *command)) {
+	      fputs(i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenSTYLEError,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [style] error, "
+				 "no menu label and/or filename defined\n"), stderr);
+	      continue;
+	    }
+
+	    char style[MAXPATHLEN];
+
+	    if (lainwm_expand_path(command, style, sizeof(style)) != 0) {
+	      fprintf(stderr, "BScreen::parseMenuFile: [style] caminho longo demais\n");
+	      continue;
+	    }
+	    (void) command_length;
+
+	    menu->insert(label, BScreen::SetStyle, style);
+	  }
+
+	  break;
+
+	case 630:
+	  if (! *label) {
+	    fputs(i18n->
+		    getMessage(
+#ifdef    NLS
+			       ScreenSet, ScreenCONFIGError,
+#else
+			       0, 0,
+#endif
+			       "BScreen::parseMenufile: [config] error, "
+			       "no label defined"), stderr);
+	    continue;
+	  }
+
+	  menu->insert(label, configmenu);
+
+	  break;
+
+	case 740:
+	  {
+	    if (! *label) {
+	      fputs(i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenINCLUDEError,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [include] error, "
+				 "no filename defined\n"), stderr);
+	      continue;
+	    }
+
+	    char newfile[MAXPATHLEN];
+
+	    if (lainwm_expand_path(label, newfile, sizeof(newfile)) != 0) {
+	      fprintf(stderr, "BScreen::parseMenuFile: [include] caminho longo demais\n");
+	      continue;
+	    }
+	    (void) label_length;
+
+	    if (newfile[0]) {
+	      FILE *submenufile = fopen(newfile, "r");
+
+	      if (submenufile) {
+                struct stat buf;
+                if (fstat(fileno(submenufile), &buf) ||
+                    (! S_ISREG(buf.st_mode))) {
+                  fprintf(stderr,
+			  i18n->
+			  getMessage(
+#ifdef    NLS
+				     ScreenSet, ScreenINCLUDEErrorReg,
+#else
+				     0, 0,
+#endif
+				     "BScreen::parseMenuFile: [include] error: "
+				     "'%s' is not a regular file\n"), newfile);
+                  break;
+                }
+
+		if (! feof(submenufile)) {
+		  if (! parseMenuFile(submenufile, menu))
+		    lainwm->saveMenuFilename(newfile);
+
+		  fclose(submenufile);
+		}
+	      } else
+		perror(newfile);
+	    }
+	  }
+
+	  break;
+
+	case 767:
+	  {
+	    if (! *label) {
+	      fputs(i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenSUBMENUError,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [submenu] error, "
+				 "no menu label defined\n"), stderr);
+	      continue;
+	    }
+
+	    Rootmenu *submenu = new Rootmenu(this);
+
+	    if (*command)
+	      submenu->setLabel(command);
+	    else
+	      submenu->setLabel(label);
+
+	    parseMenuFile(file, submenu);
+	    submenu->update();
+	    menu->insert(label, submenu);
+	    rootmenuList->insert(submenu);
+	  }
+
+	  break;
+
+	case 773:
+	  {
+	    if (! *label) {
+	      fputs(i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenRESTARTError,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [restart] error, "
+				 "no menu label defined\n"), stderr);
+	      continue;
+	    }
+
+	    if (*command)
+	      menu->insert(label, BScreen::RestartOther, command);
+	    else
+	      menu->insert(label, BScreen::Restart);
+	  }
+
+	  break;
+
+	case 845:
+	  {
+	    if (! *label) {
+	      fputs(i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenRECONFIGError,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [reconfig] error, "
+				 "no menu label defined\n"), stderr);
+	      continue;
+	    }
+
+	    menu->insert(label, BScreen::Reconfigure);
+	  }
+
+	  break;
+
+        case 995:
+        case 1113:
+          {
+            Bool newmenu = ((key == 1113) ? True : False);
+
+            if ((! *label) || ((! *command) && newmenu)) {
+              fputs(i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenSTYLESDIRError,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [stylesdir/stylesmenu]"
+				 " error, no directory defined\n"), stderr);
+              continue;
+            }
+
+            char stylesdir[MAXPATHLEN];
+
+            char *directory = ((newmenu) ? command : label);
+            int directory_length = ((newmenu) ? command_length : label_length);
+
+            if (lainwm_expand_path(directory, stylesdir, sizeof(stylesdir)) != 0) {
+              fprintf(stderr, "BScreen::parseMenuFile: [stylesdir] caminho longo demais\n");
+              continue;
+            }
+            (void) directory_length;
+
+            struct stat statbuf;
+
+            if (! stat(stylesdir, &statbuf)) {
+              if (S_ISDIR(statbuf.st_mode)) {
+                Rootmenu *stylesmenu;
+
+                if (newmenu)
+                  stylesmenu = new Rootmenu(this);
+                else
+                  stylesmenu = menu;
+
+                DIR *d = opendir(stylesdir);
+                int entries = 0;
+                struct dirent *p;
+
+                while ((p = readdir(d))) entries++;
+                rewinddir(d);
+
+                char **ls = new char* [entries];
+                int index = 0;
+                while ((p = readdir(d)))
+		  ls[index++] = bstrdup(p->d_name);
+
+                qsort(ls, entries, sizeof(char *), dcmp);
+
+                int n, slen = strlen(stylesdir);
+                for (n = 0; n < entries; n++) {
+                  int nlen = strlen(ls[n]);
+                  char style[MAXPATHLEN + 1];
+
+                  strncpy(style, stylesdir, slen);
+                  *(style + slen) = '/';
+                  strncpy(style + slen + 1, ls[n], nlen + 1);
+
+                  if ((! stat(style, &statbuf)) && S_ISREG(statbuf.st_mode))
+                    stylesmenu->insert(ls[n], BScreen::SetStyle, style);
+
+                  delete [] ls[n];
+                }
+
+                delete [] ls;
+
+                stylesmenu->update();
+
+                if (newmenu) {
+                  stylesmenu->setLabel(label);
+                  menu->insert(label, stylesmenu);
+                  rootmenuList->insert(stylesmenu);
+                }
+
+                lainwm->saveMenuFilename(stylesdir);
+              } else {
+                fprintf(stderr,
+			i18n->
+			getMessage(
+#ifdef    NLS
+				   ScreenSet, ScreenSTYLESDIRErrorNotDir,
+#else
+				   0, 0,
+#endif
+				   "BScreen::parseMenuFile:"
+				   " [stylesdir/stylesmenu] error, %s is not a"
+				   " directory\n"), stylesdir);
+              }
+            } else {
+              fprintf(stderr,
+		      i18n->
+		      getMessage(
+#ifdef    NLS
+				 ScreenSet, ScreenSTYLESDIRErrorNoExist,
+#else
+				 0, 0,
+#endif
+				 "BScreen::parseMenuFile: [stylesdir/stylesmenu]"
+				 " error, %s does not exist\n"), stylesdir);
+            }
+
+            break;
+          }
+
+	case 1090:
+	  {
+	    if (! *label) {
+	      fputs(i18n->getMessage(
+#ifdef    NLS
+				       ScreenSet, ScreenWORKSPACESError,
+#else
+				       0, 0,
+#endif
+				       "BScreen:parseMenuFile: [workspaces] error, "
+				       "no menu label defined\n"), stderr);
+	      continue;
+	    }
+
+	    menu->insert(label, workspacemenu);
+
+	    break;
+	  }
+	}
+      }
+    }
+  }
+
+  return ((menu->getCount() == 0) ? True : False);
+}
+
+void BScreen::shutdown(void) {
+  lainwm->grab();
+
+  XSelectInput(getBaseDisplay()->getXDisplay(), getRootWindow(), NoEventMask);
+  XSync(getBaseDisplay()->getXDisplay(), False);
+
+  LinkedListIterator<Workspace> it(workspacesList);
+  for (; it.current(); it ++)
+    it.current()->shutdown();
+
+  while (iconList->count()) {
+    iconList->first()->restore();
+    delete iconList->first();
+  }
+
+#ifdef    SLIT
+  slit->shutdown();
+#endif
+
+  lainwm->ungrab();
+}
+
+void BScreen::showPosition(int x, int y) {
+  if (! geom_visible) {
+    XMoveResizeWindow(getBaseDisplay()->getXDisplay(), geom_window,
+                      (getWidth() - geom_w) / 2,
+                      (getHeight() - geom_h) / 2, geom_w, geom_h);
+    XMapWindow(getBaseDisplay()->getXDisplay(), geom_window);
+    XRaiseWindow(getBaseDisplay()->getXDisplay(), geom_window);
+
+    geom_visible = True;
+  }
+
+  char label[1024];
+
+  sprintf(label,
+	  i18n->getMessage(
+#ifdef    NLS
+			   ScreenSet, ScreenPositionFormat,
+#else
+			   0, 0,
+#endif
+			   "X: %4d x Y: %4d"), x, y);
+
+  XClearWindow(getBaseDisplay()->getXDisplay(), geom_window);
+
+  if (i18n->multibyte())
+    XmbDrawString(getBaseDisplay()->getXDisplay(), geom_window,
+		  resource.wstyle.fontset, resource.wstyle.l_text_focus_gc,
+		  resource.bevel_width, resource.bevel_width -
+		  resource.wstyle.fontset_extents->max_ink_extent.y,
+		  label, strlen(label));
+  else
+    XDrawString(getBaseDisplay()->getXDisplay(), geom_window,
+		resource.wstyle.l_text_focus_gc,
+		resource.bevel_width,
+		resource.wstyle.font->ascent +
+		resource.bevel_width, label, strlen(label));
+}
+
+void BScreen::showGeometry(unsigned int gx, unsigned int gy) {
+  if (! geom_visible) {
+    XMoveResizeWindow(getBaseDisplay()->getXDisplay(), geom_window,
+                      (getWidth() - geom_w) / 2,
+                      (getHeight() - geom_h) / 2, geom_w, geom_h);
+    XMapWindow(getBaseDisplay()->getXDisplay(), geom_window);
+    XRaiseWindow(getBaseDisplay()->getXDisplay(), geom_window);
+
+    geom_visible = True;
+  }
+
+  char label[1024];
+
+  sprintf(label,
+	  i18n->getMessage(
+#ifdef    NLS
+			   ScreenSet, ScreenGeometryFormat,
+#else
+			   0, 0,
+#endif
+			   "W: %4d x H: %4d"), gx, gy);
+
+  XClearWindow(getBaseDisplay()->getXDisplay(), geom_window);
+
+  if (i18n->multibyte())
+    XmbDrawString(getBaseDisplay()->getXDisplay(), geom_window,
+		  resource.wstyle.fontset, resource.wstyle.l_text_focus_gc,
+		  resource.bevel_width, resource.bevel_width -
+		  resource.wstyle.fontset_extents->max_ink_extent.y,
+		  label, strlen(label));
+  else
+    XDrawString(getBaseDisplay()->getXDisplay(), geom_window,
+		resource.wstyle.l_text_focus_gc,
+		resource.bevel_width,
+		resource.wstyle.font->ascent +
+		resource.bevel_width, label, strlen(label));
+}
+
+void BScreen::hideGeometry(void) {
+  if (geom_visible) {
+    XUnmapWindow(getBaseDisplay()->getXDisplay(), geom_window);
+    geom_visible = False;
+  }
+}

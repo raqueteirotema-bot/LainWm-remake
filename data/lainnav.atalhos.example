@@ -1,0 +1,4 @@
+# Copie para ~/.config/lainnav/atalhos  (normalmente voce cria os atalhos no F2, sem editar isto)
+# formato:  nome | comando
+Brave | flatpak run com.brave.Browser
+Terminal | xterm

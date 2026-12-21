@@ -1,0 +1,80 @@
+*font:                         fixed
+
+toolbar:                       flat solid
+toolbar.color:                 rgb:0b/0b/0f
+toolbar.textColor:             rgb:d8/df/e8
+toolbar.button:                flat solid
+toolbar.button.color:          rgb:14/14/1a
+toolbar.button.colorTo:        rgb:14/14/1a
+toolbar.button.picColor:       rgb:d8/df/e8
+toolbar.button.pressed:        flat solid
+toolbar.button.pressed.color:  rgb:d8/df/e8
+toolbar.button.pressed.picColor: rgb:0b/0b/0f
+toolbar.clock:                 flat solid
+toolbar.clock.color:           rgb:14/14/1a
+toolbar.clock.textColor:       rgb:d8/df/e8
+toolbar.label:                 flat solid
+toolbar.label.color:           rgb:14/14/1a
+toolbar.label.textColor:       rgb:d8/df/e8
+toolbar.windowLabel:           flat solid
+toolbar.windowLabel.color:     rgb:14/14/1a
+toolbar.windowLabel.textColor: rgb:d8/df/e8
+toolbar.justify:               left
+
+menu.title:                    flat solid
+menu.title.color:              rgb:d8/df/e8
+menu.title.textColor:          rgb:0b/0b/0f
+menu.title.justify:            left
+menu.frame:                    flat solid
+menu.frame.color:              rgb:0b/0b/0f
+menu.frame.textColor:          rgb:d8/df/e8
+menu.frame.justify:            left
+menu.hilite:                   flat solid
+menu.hilite.color:             rgb:d8/df/e8
+menu.hilite.textColor:         rgb:0b/0b/0f
+menu.bullet:                   empty
+menu.bullet.position:          right
+
+window.title.focus:            flat solid
+window.title.focus.color:      rgb:d8/df/e8
+window.title.focus.colorTo:    rgb:d8/df/e8
+window.title.unfocus:          flat solid
+window.title.unfocus.color:    rgb:22/22/2c
+window.title.unfocus.colorTo:  rgb:22/22/2c
+window.label.focus:            flat solid
+window.label.focus.color:      rgb:d8/df/e8
+window.label.focus.textColor:  rgb:0b/0b/0f
+window.label.unfocus:          flat solid
+window.label.unfocus.color:    rgb:22/22/2c
+window.label.unfocus.textColor: rgb:8a/90/a0
+window.button.focus:           flat solid
+window.button.focus.color:     rgb:d8/df/e8
+window.button.focus.picColor:  rgb:0b/0b/0f
+window.button.unfocus:         flat solid
+window.button.unfocus.color:   rgb:22/22/2c
+window.button.unfocus.picColor: rgb:8a/90/a0
+window.button.pressed:         flat solid
+window.button.pressed.color:   rgb:5a/5f/6e
+window.button.pressed.picColor: rgb:d8/df/e8
+window.frame.focusColor:       rgb:d8/df/e8
+window.frame.unfocusColor:     rgb:22/22/2c
+window.handle.focus:           flat solid
+window.handle.focus.color:     rgb:5a/5f/6e
+window.handle.focus.colorTo:   rgb:5a/5f/6e
+window.handle.unfocus:         flat solid
+window.handle.unfocus.color:   rgb:22/22/2c
+window.handle.unfocus.colorTo: rgb:22/22/2c
+window.grip.focus:             flat solid
+window.grip.focus.color:       rgb:5a/5f/6e
+window.grip.focus.colorTo:     rgb:5a/5f/6e
+window.grip.unfocus:           flat solid
+window.grip.unfocus.color:     rgb:22/22/2c
+window.grip.unfocus.colorTo:   rgb:22/22/2c
+window.justify:                left
+window.font:                   fixed
+window.fontHeight:             13
+
+borderColor:                   rgb:5a/5f/6e
+bevelWidth:                    1
+borderWidth:                   1
+handleWidth:                   5

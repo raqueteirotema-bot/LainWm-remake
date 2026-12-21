@@ -1,0 +1,101 @@
+#!/bin/sh
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+if [ -x "$SCRIPT_DIR/lainwm" ]; then
+  BIN="$SCRIPT_DIR"
+elif [ -x "$SCRIPT_DIR/../lainwm" ]; then
+  BIN="$(cd "$SCRIPT_DIR/.." && pwd)"
+else
+  BIN="$SCRIPT_DIR"
+fi
+if [ -n "${LAINWM_DATADIR:-}" ]; then
+  DATA="$LAINWM_DATADIR"
+elif [ -d "$BIN/data" ]; then
+  DATA="$BIN/data"
+else
+  DATA="$BIN/../share/lainwm"
+fi
+export LAINWM_DATADIR="$DATA"
+export PATH="$BIN:$PATH"
+
+if command -v xrdb >/dev/null 2>&1; then
+  for XR in "$DATA/Xresources" "${XDG_CONFIG_HOME:-$HOME/.config}/lainwm/Xresources"; do
+    [ -f "$XR" ] && xrdb -merge "$XR" 2>/dev/null
+  done
+fi
+
+RC="${XDG_CONFIG_HOME:-$HOME/.config}/lainwm/rc"
+if [ ! -f "$RC" ]; then
+  mkdir -p "$(dirname "$RC")"
+  cp "$DATA/lainwmrc" "$RC" 2>/dev/null || : > "$RC"
+fi
+
+if [ -f "$RC" ] && [ ! -f "$RC.focusfix" ]; then
+  sed -i -e 's/^\(session\.screen0\.focusNewWindows:[[:space:]]*\)False/\1True/' \
+         -e '/^session\.menuFile:[[:space:]]*\/tmp\//d' "$RC" 2>/dev/null
+  : > "$RC.focusfix"
+fi
+
+LOGD="${XDG_CACHE_HOME:-$HOME/.cache}/lainwm"; mkdir -p "$LOGD" 2>/dev/null
+LOG="$LOGD/session.log"
+say() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; }
+
+export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-LainWM}"
+export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11 MOZ_ENABLE_WAYLAND=0 ELECTRON_OZONE_PLATFORM_HINT=x11
+LAINWM_GPU=auto; LAINWM_COMPOSITOR=; LAINWM_AUDIO=auto; LAINWM_NOTIFY=auto
+COMPAT="${XDG_CONFIG_HOME:-$HOME/.config}/lainwm/compat.conf"
+[ -f "$COMPAT" ] && . "$COMPAT"
+case "$LAINWM_GPU" in
+  off)  export LAINNAV_CHROMIUM_FLAGS="--ozone-platform=x11 --disable-gpu" ;;
+  soft) export LAINNAV_CHROMIUM_FLAGS="--ozone-platform=x11 --disable-gpu-compositing" ;;
+  *)    export LAINNAV_CHROMIUM_FLAGS="--ozone-platform=x11" ;;
+esac
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+  eval "$(dbus-launch --sh-syntax --exit-with-session 2>/dev/null)" && say "dbus de sessao iniciado"
+fi
+command -v dbus-update-activation-environment >/dev/null 2>&1 &&
+  dbus-update-activation-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null
+if [ "$LAINWM_AUDIO" = auto ] && ! pgrep -u "$(id -u)" -x 'pipewire|pulseaudio' >/dev/null 2>&1; then
+  if command -v pipewire >/dev/null 2>&1; then
+    (pipewire >/dev/null 2>&1 &)
+    command -v wireplumber >/dev/null 2>&1 && (wireplumber >/dev/null 2>&1 &)
+    command -v pipewire-pulse >/dev/null 2>&1 && (pipewire-pulse >/dev/null 2>&1 &)
+    say "pipewire iniciado"
+  elif command -v pulseaudio >/dev/null 2>&1; then
+    pulseaudio --start 2>/dev/null; say "pulseaudio iniciado"
+  fi
+fi
+if [ "$LAINWM_NOTIFY" = auto ] && command -v dunst >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x dunst >/dev/null 2>&1; then
+  (dunst >/dev/null 2>&1 &)
+fi
+case "$LAINWM_COMPOSITOR" in
+  picom|xcompmgr|compton)
+    command -v "$LAINWM_COMPOSITOR" >/dev/null 2>&1 &&
+      { ("$LAINWM_COMPOSITOR" >/dev/null 2>&1 &); say "compositor: $LAINWM_COMPOSITOR"; } ;;
+esac
+crashed() { case "$1" in 1|134|135|136|137|139) return 0 ;; esac; return 1; }
+
+( # supervisor do shell (LainNav) - roda em segundo plano
+  n=0; t0=$(date +%s)
+  while :; do
+    sh -c "exec ${LAINWM_SHELL:-lainnav --desktop}" >> "$LOG" 2>&1
+    st=$?
+    crashed "$st" || { say "shell saiu normalmente ($st)"; exit 0; }
+    now=$(date +%s); [ $((now - t0)) -gt 60 ] && { n=0; t0=$now; }
+    n=$((n + 1)); say "shell caiu (status $st); religando ($n)"
+    [ "$n" -ge 8 ] && { say "shell caiu 8 vezes em 60s; desisto"; exit 1; }
+    sleep 1
+  done
+) &
+SUP=$!
+trap 'pkill -P "$SUP" 2>/dev/null; kill "$SUP" 2>/dev/null' EXIT
+
+n=0; t0=$(date +%s)
+while :; do
+  lainwm -rc "$RC" 2>> "$LOG"
+  st=$?
+  crashed "$st" || { say "lainwm saiu normalmente ($st)"; exit 0; }
+  now=$(date +%s); [ $((now - t0)) -gt 60 ] && { n=0; t0=$now; }
+  n=$((n + 1)); say "lainwm caiu (status $st); religando ($n)"
+  [ "$n" -ge 5 ] && { say "lainwm caiu 5 vezes em 60s; encerrando a sessao"; exit 1; }
+  sleep 1
+done

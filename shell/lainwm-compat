@@ -1,0 +1,132 @@
+#!/bin/sh
+# lainwm-compat - diagnostico e dependencias para rodar apps GTK/Qt/Electron/Chromium/Java/SDL/OpenGL no LainWM
+#
+#   lainwm-compat doctor     mostra o que esta ok / faltando e DE QUEM e o problema (LainWM ou sistema)
+#   lainwm-compat install    instala os pacotes de compatibilidade (Void: xbps / Debian-Ubuntu: apt), um por um
+#   lainwm-compat list       so lista os pacotes e por que cada um existe
+#   lainwm-compat webkit on|off  liga/desliga WEBKIT_DISABLE_DMABUF_RENDERER=1 (apps WebKitGTK pretos em placas de video antigas)
+#   lainwm-compat gpu MODO   grava o modo grafico dos apps Chromium/Electron: auto | soft | off
+#                            auto = padrao do app; soft = --disable-gpu-compositing; off = --disable-gpu
+#                            (use "off" se uma janela Electron/Chromium fica preta ou branca)
+#
+# Configuracao: ~/.config/lainwm/compat.conf (lido pelo lainwm-session)
+set -u
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/lainwm/compat.conf"
+
+ok()   { printf '  [ok]    %s\n' "$*"; }
+falta(){ printf '  [FALTA] %s\n' "$*"; MISS=$((MISS + 1)); }
+info() { printf '  [info]  %s\n' "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+lib()  { ldconfig -p 2>/dev/null | grep -q "$1" || ls /usr/lib/"$1"* /usr/lib64/"$1"* /usr/lib/x86_64-linux-gnu/"$1"* /usr/lib/*/"$1"* >/dev/null 2>&1; }
+
+PKGLIST='
+mesa-dri|libgl1-mesa-dri|OpenGL/GLX/EGL por hardware (drivers DRI); sem ele tudo cai em software
+libgbm|libgbm1|buffers de GPU do Chromium/Electron
+nss|libnss3|criptografia do Chromium/Electron (nao abre sem)
+gtk+3|libgtk-3-0|apps GTK3 e dialogos de arquivo do Electron
+gtk4|libgtk-4-1|apps GTK4
+qt5-qtbase|libqt5gui5|apps Qt5 (plugin xcb)
+qt6-base|qt6-qpa-plugins|apps Qt6 (plugin xcb)
+SDL2|libsdl2-2.0-0|jogos e apps SDL2
+libXScrnSaver|libxss1|Electron/Chromium (ociosidade, notificacoes)
+libXtst|libxtst6|Electron/Chromium (atalhos globais, entrada)
+at-spi2-core|libatspi2.0-0|acessibilidade exigida por GTK/Electron
+alsa-plugins-pulseaudio|libasound2-plugins|som ALSA -> servidor de audio
+pipewire|pipewire|servidor de audio e video
+wireplumber|wireplumber|gerenciador do pipewire
+pulseaudio-utils|pulseaudio-utils|pactl e compatibilidade com apps PulseAudio
+xdg-desktop-portal|xdg-desktop-portal|dialogos e portais (Electron/Flatpak)
+xdg-desktop-portal-gtk|xdg-desktop-portal-gtk|backend GTK dos portais
+libnotify|libnotify4|notificacoes dos apps
+dunst|dunst|daemon de notificacoes leve (so aparece quando ha notificacao)
+fontconfig|fontconfig|fontes
+dejavu-fonts-ttf|fonts-dejavu-core|fonte base
+liberation-fonts-ttf|fonts-liberation|fontes metricamente compativeis (sites, Electron)
+noto-fonts-emoji|fonts-noto-color-emoji|emojis
+xclip|xclip|area de transferencia pela linha de comando
+picom|picom|compositor opcional (transparencia/ARGB); so liga com LAINWM_COMPOSITOR=picom
+'
+
+distro() { have xbps-install && echo void && return; have apt-get && echo debian && return; echo outro; }
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; elif have doas; then doas "$@"; elif have sudo; then sudo "$@"; else echo "preciso de root (doas/sudo)" >&2; return 1; fi; }
+
+cmd_list() { echo "$PKGLIST" | while IFS='|' read -r v d m; do [ -n "$v" ] && printf '%-26s %-28s %s\n' "$v" "$d" "$m"; done; }
+
+cmd_install() {
+  D=$(distro); OKS=""; BAD=""
+  [ "$D" = outro ] && { echo "gerenciador de pacotes desconhecido; veja 'lainwm-compat list' e instale os equivalentes"; exit 1; }
+  [ "$D" = debian ] && as_root apt-get update
+  for line in $(echo "$PKGLIST" | tr ' ' '~'); do
+    v=$(echo "$line" | cut -d'|' -f1 | tr '~' ' '); d=$(echo "$line" | cut -d'|' -f2)
+    [ -z "$v" ] && continue
+    if [ "$D" = void ]; then P="$v"; as_root xbps-install -Sy "$P" >/dev/null 2>&1
+    else P="$d"; as_root apt-get install -y "$P" >/dev/null 2>&1; fi
+    if [ $? -eq 0 ]; then OKS="$OKS $P"; printf '  instalado/ok: %s\n' "$P"; else BAD="$BAD $P"; printf '  nao consegui: %s (nome diferente nesta distro ou sem rede)\n' "$P"; fi
+  done
+  echo; echo "Pronto. Ausentes:${BAD:- nenhum}"; echo "Rode: lainwm-compat doctor"
+}
+
+cmd_gpu() {
+  case "${1:-}" in auto|soft|off) ;; *) echo "uso: lainwm-compat gpu auto|soft|off"; exit 1 ;; esac
+  mkdir -p "$(dirname "$CONF")"; touch "$CONF"
+  grep -v '^LAINWM_GPU=' "$CONF" > "$CONF.tmp" 2>/dev/null; printf 'LAINWM_GPU=%s\n' "$1" >> "$CONF.tmp"; mv "$CONF.tmp" "$CONF"
+  echo "modo grafico = $1 (vale na proxima sessao ou: reiniciar o LainNav/LainWM)"
+}
+
+cmd_webkit() {
+  case "${1:-}" in on|off) ;; *) echo "uso: lainwm-compat webkit on|off"; exit 1 ;; esac
+  mkdir -p "$(dirname "$CONF")"; touch "$CONF"
+  grep -v 'WEBKIT_DISABLE_DMABUF_RENDERER' "$CONF" > "$CONF.tmp" 2>/dev/null
+  [ "$1" = on ] && echo 'export WEBKIT_DISABLE_DMABUF_RENDERER=1' >> "$CONF.tmp"
+  mv "$CONF.tmp" "$CONF"
+  echo "WebKit sem DMA-BUF = $1 (vale ao sair da sessao e entrar de novo)"
+}
+
+cmd_doctor() {
+  MISS=0
+  echo "== Sessao"
+  [ -n "${DISPLAY:-}" ] && ok "DISPLAY=$DISPLAY" || falta "sem DISPLAY (rode dentro do LainWM)  [sistema]"
+  if have xprop && [ -n "${DISPLAY:-}" ]; then
+    W=$(xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | sed 's/.*# //')
+    [ -n "$W" ] && ok "gerenciador de janelas EWMH ativo" || falta "nenhum WM EWMH respondendo  [LainWM]"
+  fi
+  [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && ok "dbus de sessao" || falta "sem dbus de sessao (Electron/GTK reclamam, notificacoes nao funcionam)  [sistema: instale dbus]"
+  echo "== Graficos"
+  lib libGL.so && ok "libGL" || falta "libGL (mesa)  [sistema]"
+  lib libEGL.so && ok "libEGL" || falta "libEGL  [sistema]"
+  lib libgbm.so && ok "libgbm" || falta "libgbm (Chromium/Electron)  [sistema]"
+  if ls /dev/dri/renderD* >/dev/null 2>&1; then
+    ok "GPU: /dev/dri/renderD*"
+    for f in /dev/dri/renderD*; do [ -r "$f" ] && [ -w "$f" ] && ok "acesso a $f" || falta "sem acesso a $f: coloque o usuario nos grupos video/render  [sistema]"; done
+  else info "sem /dev/dri (VM sem GPU?): apps usam render por software; use 'lainwm-compat gpu off' se algo ficar preto"; fi
+  [ -d /usr/lib/dri ] || [ -d /usr/lib64/dri ] || ls -d /usr/lib/*/dri >/dev/null 2>&1 && ok "drivers DRI (mesa-dri)" || falta "drivers DRI: instale mesa-dri / libgl1-mesa-dri  [sistema]"
+  echo "== Toolkits"
+  lib libgtk-3.so && ok "GTK3" || info "GTK3 ausente (so necessario para apps GTK3)"
+  lib libgtk-4.so && ok "GTK4" || info "GTK4 ausente (so necessario para apps GTK4)"
+  lib libQt5Gui.so && ok "Qt5" || info "Qt5 ausente"
+  lib libQt6Gui.so && ok "Qt6" || info "Qt6 ausente"
+  lib libSDL2-2.0.so && ok "SDL2" || info "SDL2 ausente"
+  lib libnss3.so && ok "NSS (Chromium/Electron)" || falta "libnss3: Chromium/Electron nao abrem  [sistema]"
+  have java && ok "Java ($(java -version 2>&1 | grep -m1 version | tr -d '\"'))" || info "Java ausente (so para apps AWT/Swing)"
+  echo "== Audio, fontes, portais"
+  if have pactl && pactl info >/dev/null 2>&1; then ok "servidor de audio respondendo"; else falta "servidor de audio (pipewire+wireplumber ou pulseaudio) nao esta rodando  [sistema; o lainwm-session tenta iniciar]"; fi
+  N=$(fc-list 2>/dev/null | wc -l); [ "${N:-0}" -gt 20 ] && ok "fontes ($N)" || falta "poucas fontes: instale dejavu/liberation/noto  [sistema]"
+  have xdg-desktop-portal || ls /usr/libexec/xdg-desktop-portal /usr/lib/xdg-desktop-portal >/dev/null 2>&1 && ok "xdg-desktop-portal" || info "xdg-desktop-portal ausente (dialogos do Electron podem usar o do GTK)"
+  have notify-send && ok "libnotify (notify-send)" || info "notify-send ausente"
+  have dunst || have mako >/dev/null 2>&1 && ok "daemon de notificacoes" || info "nenhum daemon de notificacoes (instale dunst)"
+  echo "== Aviso: placa de video antiga"
+  if grep -q WEBKIT_DISABLE_DMABUF_RENDERER "$CONF" 2>/dev/null; then ok "WebKit sem DMA-BUF ligado (lainwm-compat webkit)"
+  else info "se um app WebKitGTK (ex.: Hydra) abrir com a janela PRETA, a placa de video pode nao suportar DMA-BUF: rode 'lainwm-compat webkit on' e reinicie a sessao"; fi
+  echo "== Janelas (LainWM)"
+  info "tela cheia (_NET_WM_STATE_FULLSCREEN), tipos de janela, _NET_FRAME_EXTENTS, Motif hints: tratados pelo LainWM"
+  info "area de transferencia/arrastar-e-soltar: feitos pelo X e pelo app (nao pelo WM)"
+  echo
+  [ "$MISS" -eq 0 ] && echo "Tudo certo." || echo "$MISS item(ns) faltando. 'lainwm-compat install' resolve a maioria."
+  [ -f "$CONF" ] && { echo "Config atual ($CONF):"; sed 's/^/  /' "$CONF"; }
+}
+
+case "${1:-doctor}" in
+  doctor) cmd_doctor ;; install) cmd_install ;; list) cmd_list ;; gpu) cmd_gpu "${2:-}" ;; webkit) cmd_webkit "${2:-}" ;;
+  -h|--help|help) sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) echo "uso: lainwm-compat doctor|install|list|gpu MODO|webkit on|off"; exit 1 ;;
+esac

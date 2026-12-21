@@ -1,0 +1,42 @@
+#!/bin/sh
+# lainwm-update - troca/atualiza o LainWM a partir de um .zip, .tar.gz ou de uma pasta, SEM perder suas configuracoes.
+#
+#   lainwm-update ~/Downloads/LAIN.zip            instala a versao do arquivo (mais nova ou mais antiga)
+#   lainwm-update ~/projetos/lain                 idem, a partir de uma pasta
+#   lainwm-update LAIN.zip --reset-config         tambem restaura o rc padrao do WM (guarda o seu em rc.bak-DATA)
+#   lainwm-update LAIN.zip --autostart            qualquer opcao do install.sh pode vir depois do arquivo
+#
+# Reinstala no mesmo lugar do LainWM atual. Suas configuracoes (~/.config/lainwm, ~/.config/lainnav, atalhos, apelidos,
+# nos .cmd, pastas Lda/Dia/...) nao sao tocadas. Para usar a versao nova: F1 > SAIR DA SESSAO e entre de novo.
+set -eu
+say()  { printf '==> %s\n' "$*"; }
+die()  { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
+case "${1:-}" in ""|-h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+SRC="$1"; shift
+SELF="$(readlink -f "$0")"; PREFIX="$(dirname "$(dirname "$SELF")")"
+for a in "$@"; do case "$a" in --prefix|--user) PREFIX="" ;; esac; done
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT INT TERM
+
+if [ -d "$SRC" ]; then
+  DIR="$(cd "$SRC" && pwd)"
+  [ -f "$DIR/install.sh" ] || DIR="$(find "$DIR" -name install.sh -type f 2>/dev/null | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2- | xargs -d '\n' -r dirname)"
+elif [ -f "$SRC" ]; then
+  case "$SRC" in
+    *.zip) command -v unzip >/dev/null 2>&1 || die "falta o 'unzip' (Void: xbps-install unzip)"; say "Extraindo $SRC"; unzip -q "$SRC" -d "$TMP" ;;
+    *.tar.gz|*.tgz) say "Extraindo $SRC"; tar -xzf "$SRC" -C "$TMP" ;;
+    *) die "formato nao suportado: $SRC (use .zip, .tar.gz ou uma pasta)" ;;
+  esac
+  DIR="$(find "$TMP" -name install.sh -type f 2>/dev/null | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2- | xargs -d '\n' -r dirname)"
+else
+  die "nao encontrei: $SRC"
+fi
+[ -n "${DIR:-}" ] && [ -f "$DIR/install.sh" ] || die "nao achei o install.sh dentro de $SRC"
+
+say "Atualizando a partir de: $DIR"
+set +e
+if [ -n "$PREFIX" ] && [ -x "$PREFIX/bin/lainwm" ]; then sh "$DIR/install.sh" --prefix "$PREFIX" "$@"
+else sh "$DIR/install.sh" "$@"; fi
+rc=$?
+set -e
+[ "$rc" = 0 ] || die "a instalacao falhou (codigo $rc); a versao anterior continua instalada se o erro foi antes do 'make install'"
+say "Atualizado. Para usar a versao nova: F1 > SAIR DA SESSAO e entre de novo (startx)."
